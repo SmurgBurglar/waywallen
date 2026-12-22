@@ -1886,7 +1886,11 @@ impl Router {
                         && display.info.name == reg.name
                         && Self::settings_key_for(&display.info) != iid
                 });
-                if reg.role == DisplayRole::Desktop && iid != reg.name && !name_in_use {
+                if reg.role == DisplayRole::Desktop
+                    && iid != reg.name
+                    && !name_in_use
+                    && !iid.starts_with(crate::wallframe::scheduler::HANDOVER_PREFIX)
+                {
                     let mut migrated = false;
                     settings.update(|s| {
                         if !s.displays.contains_key(iid) {
@@ -1962,10 +1966,11 @@ impl Router {
                     "display {id}: using name-based identity '{settings_key}'; rename or reconnect may change Canvas membership"
                 );
             }
+            let handover = info.is_handover();
             let restored_renderer = inner
                 .disconnected_assignments
                 .get(&settings_key)
-                .filter(|renderer_id| inner.renderer_slots.contains_key(*renderer_id))
+                .filter(|renderer_id| !handover && inner.renderer_slots.contains_key(*renderer_id))
                 .cloned();
             let global_paused = inner.manual_paused && reg.role.accepts_global_pause();
             inner.displays.insert(
@@ -2042,6 +2047,9 @@ impl Router {
                     );
                 }
                 existing
+            } else if handover {
+                // Only ever given the old renderer of its display.
+                None
             } else {
                 let auto = restored_renderer.or_else(|| {
                     let mut ids = inner.renderer_slots.keys().cloned().collect::<Vec<_>>();
@@ -2122,7 +2130,11 @@ impl Router {
                         )
                     })
             });
-            if let Some((settings_key, renderer_id)) = disconnected {
+            let handover = inner
+                .displays
+                .get(&display_id)
+                .is_some_and(|display| display.info.is_handover());
+            if let Some((settings_key, renderer_id)) = disconnected.filter(|_| !handover) {
                 if !inner.ambiguous_display_keys.contains(&settings_key) {
                     inner
                         .disconnected_assignments
@@ -2692,7 +2704,13 @@ impl Router {
     /// Number of currently registered displays. Cheap (O(1) on the
     /// inner displays map) read for apply-path preconditions.
     pub async fn display_count(self: &Arc<Self>) -> usize {
-        self.inner.lock().await.displays.len()
+        self.inner
+            .lock()
+            .await
+            .displays
+            .values()
+            .filter(|display| !display.info.is_handover())
+            .count()
     }
 
     /// Registered display ids for an apply target. `None` means all
@@ -2703,7 +2721,12 @@ impl Router {
     ) -> Vec<DisplayId> {
         let inner = self.inner.lock().await;
         let mut ids: Vec<DisplayId> = match target {
-            None => inner.displays.keys().copied().collect(),
+            None => inner
+                .displays
+                .iter()
+                .filter(|(_, display)| !display.info.is_handover())
+                .map(|(id, _)| *id)
+                .collect(),
             Some(target) => target
                 .iter()
                 .copied()
@@ -2782,7 +2805,12 @@ impl Router {
                 })
                 .map(ConfigTargetId::Canvas)
                 .collect::<Vec<_>>();
-            let mut display_ids = inner.displays.keys().copied().collect::<Vec<_>>();
+            let mut display_ids = inner
+                .displays
+                .iter()
+                .filter(|(_, display)| !display.info.is_handover())
+                .map(|(id, _)| *id)
+                .collect::<Vec<_>>();
             display_ids.sort_unstable();
             out.extend(display_ids.into_iter().filter_map(|display_id| {
                 let display = &inner.displays[&display_id];
@@ -3014,6 +3042,16 @@ impl Router {
     /// Fire an event to all subscribers. Send errors (no subscribers)
     /// are downgraded to debug logs.
     pub fn emit(&self, evt: RouterEvent) {
+        // A hand-over connection is not a display of its own.
+        if let RouterEvent::DisplayUpsert(snap) = &evt {
+            if snap
+                .instance_id
+                .as_deref()
+                .is_some_and(|iid| iid.starts_with(crate::wallframe::scheduler::HANDOVER_PREFIX))
+            {
+                return;
+            }
+        }
         if let Err(e) = self.events_tx.send(evt) {
             log::debug!("router: no event subscribers ({e})");
         }
@@ -3279,7 +3317,12 @@ impl Router {
     /// pointing at it, ordered by ascending id for UI stability.
     pub async fn snapshot_displays(self: &Arc<Self>) -> Vec<DisplaySnapshot> {
         let inner = self.inner.lock().await;
-        let mut ids: Vec<DisplayId> = inner.displays.keys().copied().collect();
+        let mut ids: Vec<DisplayId> = inner
+            .displays
+            .iter()
+            .filter(|(_, display)| !display.info.is_handover())
+            .map(|(id, _)| *id)
+            .collect();
         ids.sort_unstable();
         ids.into_iter()
             .filter_map(|id| {

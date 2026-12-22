@@ -106,6 +106,26 @@ impl Router {
             let mut displaced_renderers = HashSet::new();
             let mut affected_canvases = HashSet::new();
 
+            // Hand-over: each target display that has a hand-over connection
+            // passes its current renderer there, where it keeps playing.
+            let handovers = display_ids
+                .iter()
+                .filter_map(|display_id| {
+                    let name = &inner.displays.get(display_id)?.info.name;
+                    let (handover_id, _) = inner
+                        .displays
+                        .iter()
+                        .find(|(_, display)| display.info.handover_for() == Some(name.as_str()))?;
+                    let old = inner
+                        .table
+                        .links_for_display(*display_id)
+                        .into_iter()
+                        .next()?
+                        .renderer_id;
+                    Some((*handover_id, old))
+                })
+                .collect::<Vec<_>>();
+
             for group in groups {
                 let existing = if group.is_empty() {
                     inner.renderer_slots.keys().cloned().collect::<HashSet<_>>()
@@ -254,6 +274,26 @@ impl Router {
 
             selected_renderers.sort();
             selected_renderers.dedup();
+            for (handover_id, old) in handovers {
+                let running = inner
+                    .renderer_slots
+                    .get(&old)
+                    .is_some_and(|slot| slot.state.is_running());
+                if selected_renderers.contains(&old) || !running {
+                    continue;
+                }
+                // Whatever it held before is let go like any displaced renderer.
+                for link in inner.table.links_for_display(handover_id) {
+                    displaced_renderers.insert(link.renderer_id.clone());
+                    inner.table.remove_link(link.id);
+                }
+                inner.table.add_link_with_enabled(old.clone(), handover_id, true);
+                if let Some(display) = inner.displays.get(&handover_id) {
+                    display.invalidate_consumption();
+                }
+                affected_displays.push(handover_id);
+                log::info!("display {handover_id}: hand-over keeps renderer {old} playing");
+            }
             for canvas_id in affected_canvases {
                 affected_displays.extend(self.refresh_canvas_locked(&mut inner, &canvas_id));
             }

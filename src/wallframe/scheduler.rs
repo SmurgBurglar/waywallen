@@ -46,6 +46,28 @@ pub struct DisplayInfo {
     pub bound: bool,
 }
 
+/// Prefix of the instance id of a hand-over connection: a hidden second
+/// connection for the display named after the prefix. When that display's
+/// wallpaper changes, the old renderer moves to the hand-over connection and
+/// keeps playing, so the client can draw its own transition between two live
+/// wallpapers. The client closes the connection once the old wallpaper is
+/// hidden (or re-registers under a new id), which stops the old renderer.
+pub const HANDOVER_PREFIX: &str = "handover:";
+
+impl DisplayInfo {
+    /// The name of the display this is a hand-over connection for.
+    pub fn handover_for(&self) -> Option<&str> {
+        // Anything after a '#' only tells connections apart: a client can
+        // re-register under a new id to let the old renderer go.
+        let rest = self.instance_id.as_deref()?.strip_prefix(HANDOVER_PREFIX)?;
+        Some(rest.split_once('#').map_or(rest, |(name, _)| name))
+    }
+
+    pub fn is_handover(&self) -> bool {
+        self.handover_for().is_some()
+    }
+}
+
 /// Compact renderer-side buffer-pool description fanned out to clients.
 /// Mirrors the `BindBuffers` event fields.
 #[derive(Debug, Clone)]
