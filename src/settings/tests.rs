@@ -1356,3 +1356,21 @@ fn persisted_catalog_query_round_trips_through_domain_types() {
     let domain = WallpaperSortRuleState::vec_to_catalog(&sorts);
     assert_eq!(WallpaperSortRuleState::vec_from_catalog(&domain), sorts);
 }
+
+#[test]
+fn queue_selection_follows_library_filters() {
+    let settings: Settings = toml::from_str(
+        r#"[global]
+        wallpaper_skip_types = ["web"]
+        wallpaper_hidden_library_ids = [3]"#,
+    )
+    .unwrap();
+    let selection = settings.global.wallpaper_queue_selection();
+    assert_eq!(selection.filters.len(), 1);
+    assert_eq!(selection.hidden_library_ids, vec![3]);
+    assert_eq!(
+        selection.hidden,
+        crate::catalog::query::HiddenFilter::Exclude
+    );
+    selection.validate().unwrap();
+}

@@ -20,6 +20,18 @@ const FLATPAK_DOCUMENTS_MOUNT: &str = "/run/flatpak/doc";
 const HANDOFF_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 const HANDOFF_EXIT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// ID, name, type, preview image path or "".
+type ListedWallpaper = (String, String, String, String);
+
+fn listed(entry: crate::catalog::entry::WallpaperEntry) -> ListedWallpaper {
+    (
+        entry.item_id.to_string(),
+        entry.name,
+        entry.wp_type,
+        entry.preview.unwrap_or_default(),
+    )
+}
+
 pub struct Daemon1 {
     app: Arc<DaemonContext>,
     display_socket_path: String,
@@ -177,25 +189,41 @@ impl Daemon1 {
         self.apply(WallpaperSelector::Id(id)).await
     }
 
-    /// Every wallpaper in the library that is not hidden, as
-    /// (ID for ApplyById, name, type, preview image path or "").
-    async fn list_wallpapers(&self) -> zbus::fdo::Result<Vec<(String, String, String, String)>> {
-        let selection = crate::catalog::query::WallpaperSelection::default();
+    /// Every wallpaper in the library that is not hidden and passes the
+    /// library's filters, as (ID for ApplyById, name, type, preview image
+    /// path or "").
+    async fn list_wallpapers(&self) -> zbus::fdo::Result<Vec<ListedWallpaper>> {
+        let selection = self.app.settings.global().wallpaper_queue_selection();
         let result = application::wallpaper_query::query_wallpapers(&self.app.db, &selection, 0, 0)
             .await
             .map_err(zbus::fdo::Error::from)?;
-        Ok(result
-            .entries
+        Ok(result.entries.into_iter().map(listed).collect())
+    }
+
+    /// Every playlist, as (ID, name, number of wallpapers).
+    async fn list_playlists(&self) -> zbus::fdo::Result<Vec<(String, String, u32)>> {
+        let playlists = crate::model::repo::playlists::list(&self.app.db)
+            .await
+            .map_err(zbus::fdo::Error::from)?;
+        Ok(playlists
             .into_iter()
-            .map(|entry| {
-                (
-                    entry.item_id.to_string(),
-                    entry.name,
-                    entry.wp_type,
-                    entry.preview.unwrap_or_default(),
-                )
-            })
+            .map(|p| (p.id.to_string(), p.name, p.item_count))
             .collect())
+    }
+
+    /// The wallpapers of one playlist, in its order; same fields as
+    /// ListWallpapers.
+    async fn list_playlist_wallpapers(
+        &self,
+        id: String,
+    ) -> zbus::fdo::Result<Vec<ListedWallpaper>> {
+        let id: i64 = id
+            .parse()
+            .map_err(|_| zbus::fdo::Error::InvalidArgs(format!("invalid playlist ID: {id}")))?;
+        let detail = crate::model::repo::playlists::detail(&self.app.db, id)
+            .await
+            .map_err(zbus::fdo::Error::from)?;
+        Ok(detail.entries.into_iter().map(listed).collect())
     }
 
     /// Apply a library wallpaper by its exact source ID.

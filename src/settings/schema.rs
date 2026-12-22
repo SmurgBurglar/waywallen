@@ -705,6 +705,18 @@ impl GlobalSettings {
         );
         (filters, logics)
     }
+
+    /// The queue's filter as a selection, without hidden wallpapers and
+    /// libraries.
+    pub fn wallpaper_queue_selection(&self) -> crate::catalog::query::WallpaperSelection {
+        let (filters, logics) = self.wallpaper_queue_filter();
+        crate::catalog::query::WallpaperSelection {
+            filters,
+            logics,
+            hidden_library_ids: self.wallpaper_hidden_library_ids.clone(),
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
