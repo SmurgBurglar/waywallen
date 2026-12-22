@@ -7,6 +7,9 @@ module;
 #include <stdio.h>
 
 #include <sys/prctl.h>
+#include <sys/stat.h>
+#include <stdlib.h>
+#include <time.h>
 #include <unistd.h>
 
 module waywallen.video.entry;
@@ -1216,6 +1219,63 @@ int run_selftest(const Options& opt) {
 namespace waywallen::video
 {
 
+// Resume: each video remembers where it was when its renderer stopped and
+// starts there next time. One small file per video, keyed by its path, in
+// $XDG_STATE_HOME/waywallen/video-resume/.
+namespace resume {
+
+std::string file_for(const std::string& video) {
+    const char* state = ::getenv("XDG_STATE_HOME");
+    std::string dir;
+    if (state && *state) {
+        dir = state;
+    } else {
+        const char* home = ::getenv("HOME");
+        if (! home || ! *home) return {};
+        dir = std::string(home) + "/.local/state";
+    }
+    dir += "/waywallen";
+    ::mkdir(dir.c_str(), 0700);
+    dir += "/video-resume";
+    ::mkdir(dir.c_str(), 0700);
+    uint64_t h = 1469598103934665603ull; // FNV-1a
+    for (unsigned char c : video) {
+        h ^= c;
+        h *= 1099511628211ull;
+    }
+    char name[32];
+    ::snprintf(name, sizeof name, "/%016llx", static_cast<unsigned long long>(h));
+    return dir + name;
+}
+
+double load(const std::string& file) {
+    if (file.empty()) return -1.0;
+    FILE* f = ::fopen(file.c_str(), "r");
+    if (! f) return -1.0;
+    double seconds = -1.0;
+    if (::fscanf(f, "%lf", &seconds) != 1) seconds = -1.0;
+    ::fclose(f);
+    return seconds;
+}
+
+void save(const std::string& file, double seconds) {
+    if (file.empty() || ! (seconds >= 0.0)) return;
+    const std::string tmp = file + ".tmp";
+    FILE* f = ::fopen(tmp.c_str(), "w");
+    if (! f) return;
+    ::fprintf(f, "%.3f\n", seconds);
+    const bool ok = ::fclose(f) == 0;
+    if (ok) ::rename(tmp.c_str(), file.c_str());
+}
+
+double now() {
+    timespec ts {};
+    ::clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) / 1e9;
+}
+
+} // namespace resume
+
 int run(int argc, char** argv) {
     ww_renderer_log_init();
 
@@ -1528,6 +1588,23 @@ int run(int argc, char** argv) {
               opt.loop_file ? 1 : 0);
 
     rstd_info("waywallen-video-renderer: decoder mode = {}", kind_label(decoder->get()->kind()));
+
+    const std::string resume_file = resume::file_for(opt.video_path);
+    {
+        const double at  = resume::load(resume_file);
+        const auto   len = decoder->get()->duration();
+        // Not when it would start at the very end: begin again instead.
+        if (at > 1.0 && (len.is_none() || at < (*len).to_primitive() - 1.0)) {
+            if (auto sought = decoder->get()->seek(rstd::f64(at)); sought.is_ok()) {
+                if (auto* player = current_av_player()) player->seek_to(rstd::f64(at));
+                rstd_info("waywallen-video-renderer: resuming at {}s", rstd::f64(at));
+            } else {
+                rstd_warn("waywallen-video-renderer: resume seek failed: {}",
+                          rstd::move(sought).unwrap_err().message.as_str());
+            }
+        }
+    }
+    double resume_saved_at = resume::now();
 
     /* --- Main loop ----------------------------------------------------- */
     waywallen::plugin::AudioClockSmoother audio_clock; // Smooth the quantised device clock.
@@ -1985,6 +2062,10 @@ int run(int argc, char** argv) {
                 retained.valid = true;
             }
             if (frame_pts >= rstd::f64()) last_submitted_pts = frame_pts;
+            if (const double t = resume::now(); t - resume_saved_at >= 2.0) {
+                resume_saved_at = t; // often enough to survive being killed
+                resume::save(resume_file, last_submitted_pts.to_primitive());
+            }
             complete_frame_request(host, frame_request);
             return LoopStep::again();
         });
@@ -1992,6 +2073,7 @@ int run(int argc, char** argv) {
     if (exit.cause == ExitCause::Transport)
         rstd_error("waywallen-video-renderer: recv_control failed: {}", exit.code);
 
+    resume::save(resume_file, last_submitted_pts.to_primitive());
     host.events->close();
     if (auto drained = yuv->drain_submissions(rstd::u64(1'000'000'000)); drained.is_err()) {
         rstd_warn("waywallen-video-renderer: final conversion drain failed: {}",
