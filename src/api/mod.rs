@@ -20,7 +20,7 @@ pub const CONTROL_CAPABILITIES: &[&str] = &[
     "tray-language",
     "wallpaper-apply-selector",
     // Hand-over display connections (`instance_id` "handover:<display name>").
-    "display-handover",
+    "display-handover", "list-wallpapers",
 ];
 
 #[cfg(test)]

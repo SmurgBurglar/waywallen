@@ -177,6 +177,27 @@ impl Daemon1 {
         self.apply(WallpaperSelector::Id(id)).await
     }
 
+    /// Every wallpaper in the library that is not hidden, as
+    /// (ID for ApplyById, name, type, preview image path or "").
+    async fn list_wallpapers(&self) -> zbus::fdo::Result<Vec<(String, String, String, String)>> {
+        let selection = crate::catalog::query::WallpaperSelection::default();
+        let result = application::wallpaper_query::query_wallpapers(&self.app.db, &selection, 0, 0)
+            .await
+            .map_err(zbus::fdo::Error::from)?;
+        Ok(result
+            .entries
+            .into_iter()
+            .map(|entry| {
+                (
+                    entry.item_id.to_string(),
+                    entry.name,
+                    entry.wp_type,
+                    entry.preview.unwrap_or_default(),
+                )
+            })
+            .collect())
+    }
+
     /// Apply a library wallpaper by its exact source ID.
     async fn apply_by_external_id(&self, external_id: String) -> zbus::fdo::Result<String> {
         self.apply(WallpaperSelector::ExternalId(external_id)).await
