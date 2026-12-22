@@ -6,6 +6,8 @@ use crate::wallframe::{display, renderer_manager, routing};
 use crate::{events, playback, plugin, settings, system, tasks};
 
 pub(crate) struct DaemonContext {
+    /// Global applies that have not finished; display recall waits for them.
+    pub global_applies: Arc<std::sync::atomic::AtomicUsize>,
     pub(crate) renderer_manager: Arc<renderer_manager::RendererManager>,
     pub(super) _audio: system::audio::AudioService,
     pub(crate) source_manager: Arc<plugin::source::SourceManager>,

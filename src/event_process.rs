@@ -91,6 +91,7 @@ fn spawn_wallpaper_recall(state: Arc<DaemonContext>) {
             // Far-future placeholder when nothing is pending, so the
             // select loop has a real deadline to wait on without an
             const IDLE_PARK: Duration = Duration::from_secs(3600);
+            const APPLY_RETRY: Duration = Duration::from_millis(250);
 
             let mut shutdown = state.shutdown_subscribe();
             let ready = state.events.watch_wallpaper_recall();
@@ -144,6 +145,18 @@ fn spawn_wallpaper_recall(state: Arc<DaemonContext>) {
                             .iter()
                             .filter_map(|(k, (d, _))| (*d <= now).then(|| k.clone()))
                             .collect();
+                        // An apply under way decides what the displays show;
+                        // look again once it is done.
+                        if !due.is_empty()
+                            && state.global_applies.load(std::sync::atomic::Ordering::SeqCst) > 0
+                        {
+                            for key in &due {
+                                if let Some((deadline, _)) = pending.get_mut(key) {
+                                    *deadline = now + APPLY_RETRY;
+                                }
+                            }
+                            continue;
+                        }
                         for key in due {
                             if let Some((_, ids)) = pending.remove(&key) {
                                 let state2 = state.clone();
@@ -163,18 +176,29 @@ fn spawn_wallpaper_recall(state: Arc<DaemonContext>) {
                                         let ids = if canvas_id.is_some() {
                                             ids
                                         } else {
+                                            // Nor may a recall replace a wallpaper that was
+                                            // applied while it was waiting.
                                             let live: HashSet<scheduler::DisplayId> = state2
                                                 .router
                                                 .snapshot_displays()
                                                 .await
                                                 .into_iter()
+                                                .filter(|d| {
+                                                    let key = d.instance_id.as_deref().unwrap_or(&d.name);
+                                                    state2.settings.resolved_last_wallpaper(key).as_deref()
+                                                        == Some(wp_id.as_str())
+                                                })
                                                 .map(|d| d.id)
                                                 .collect();
                                             retain_registered(ids, &live)
                                         };
-                                        if canvas_id.is_none() && ids.is_empty() {
+                                        let canvas_changed = canvas_id.as_ref().is_some_and(|id| {
+                                            state2.settings.canvas(id).and_then(|c| c.last_wallpaper).as_deref()
+                                                != Some(wp_id.as_str())
+                                        });
+                                        if canvas_changed || (canvas_id.is_none() && ids.is_empty()) {
                                             log::info!(
-                                                "wallpaper recall: {wp_id} has no registered display left; skipping"
+                                                "wallpaper recall: {wp_id} is no longer wanted on any registered display; skipping"
                                             );
                                             return Ok(());
                                         }

@@ -44,6 +44,22 @@ pub async fn apply_wallpaper_by_id(
     apply_wallpaper_globally(app, repo::WallpaperSelector::Id(id.to_owned()), source).await
 }
 
+/// Counts a global apply until it finishes or is superseded.
+struct GlobalApplyGuard(Arc<std::sync::atomic::AtomicUsize>);
+
+impl GlobalApplyGuard {
+    fn new(count: &Arc<std::sync::atomic::AtomicUsize>) -> Self {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self(count.clone())
+    }
+}
+
+impl Drop for GlobalApplyGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// Apply to every registered display, superseding any in-flight global apply task.
 pub async fn apply_wallpaper_globally(
     app: &Arc<DaemonContext>,
@@ -52,11 +68,13 @@ pub async fn apply_wallpaper_globally(
 ) -> Result<ApplyResult> {
     let app_clone = app.clone();
     let (tx, rx) = tokio::sync::oneshot::channel::<Result<ApplyResult>>();
+    let guard = GlobalApplyGuard::new(&app.global_applies);
     app.tasks.spawn_async_unique(
         crate::tasks::TaskKind::Apply,
         "apply/global",
         format!("apply/{}", selector.value()),
         async move {
+            let _guard = guard;
             let res = apply_wallpaper_selected(
                 &app_clone,
                 selector.as_borrowed(),

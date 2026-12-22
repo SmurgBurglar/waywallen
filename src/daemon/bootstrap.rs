@@ -252,6 +252,7 @@ pub async fn run(cli: DaemonConfig) -> anyhow::Result<()> {
         log::warn!("could not refresh login startup: {error}");
     }
     let state = Arc::new(DaemonContext {
+        global_applies: Default::default(),
         renderer_manager: renderer_mgr,
         _audio: audio_service,
         source_manager: source_mgr.clone(),
